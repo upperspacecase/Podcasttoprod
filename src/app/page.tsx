@@ -29,7 +29,6 @@ export default function Home() {
       }
 
       const data = await res.json();
-      // Store results in sessionStorage and navigate
       sessionStorage.setItem("generated", JSON.stringify(data));
       router.push("/results");
     } catch (err) {
@@ -47,9 +46,9 @@ export default function Home() {
           <span className="gradient-text">Get a product.</span>
         </h1>
         <p className="text-[var(--muted)] text-lg max-w-2xl mx-auto">
-          Drop in any podcast or meeting transcript and instantly generate blog
-          posts, social media content, show notes, key takeaways, and action
-          items.
+          Drop in any podcast or meeting transcript. AI identifies the core
+          problem being discussed and builds a working digital tool that solves
+          it — instantly.
         </p>
       </div>
 
@@ -101,29 +100,45 @@ export default function Home() {
                   d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"
                 />
               </svg>
-              Generating products from your transcript...
+              Analyzing transcript and building your product...
             </span>
           ) : (
-            "Generate Products"
+            "Build Product"
           )}
         </button>
       </form>
 
-      <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mt-16">
-        {[
-          { icon: "📝", label: "Blog Post" },
-          { icon: "🐦", label: "Social Posts" },
-          { icon: "📋", label: "Show Notes" },
-          { icon: "💡", label: "Key Takeaways" },
-        ].map((item) => (
-          <div
-            key={item.label}
-            className="bg-[var(--card)] border border-[var(--card-border)] rounded-xl p-4 text-center"
-          >
-            <div className="text-2xl mb-2">{item.icon}</div>
-            <div className="text-sm text-[var(--muted)]">{item.label}</div>
-          </div>
-        ))}
+      <div className="mt-16 text-center">
+        <p className="text-xs text-[var(--muted)] uppercase tracking-widest mb-6">
+          How it works
+        </p>
+        <div className="grid grid-cols-3 gap-6">
+          {[
+            {
+              step: "1",
+              title: "Paste",
+              desc: "Drop in any transcript",
+            },
+            {
+              step: "2",
+              title: "Analyze",
+              desc: "AI finds the core problem",
+            },
+            {
+              step: "3",
+              title: "Build",
+              desc: "Get a working tool instantly",
+            },
+          ].map((item) => (
+            <div key={item.step} className="space-y-2">
+              <div className="w-8 h-8 rounded-full bg-[var(--accent)] text-white text-sm font-bold flex items-center justify-center mx-auto">
+                {item.step}
+              </div>
+              <div className="font-semibold">{item.title}</div>
+              <div className="text-sm text-[var(--muted)]">{item.desc}</div>
+            </div>
+          ))}
+        </div>
       </div>
     </div>
   );

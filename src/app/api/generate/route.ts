@@ -3,24 +3,38 @@ import { NextRequest, NextResponse } from "next/server";
 
 const anthropic = new Anthropic();
 
-const SYSTEM_PROMPT = `You are an expert content strategist. Given a podcast or meeting transcript, you generate production-ready content products.
+const SYSTEM_PROMPT = `You are a product engineer. You receive podcast or meeting transcripts and your job is to:
 
-Return a JSON object with these exact keys:
+1. IDENTIFY the core problem, pain point, or need being discussed
+2. BUILD a complete, self-contained digital tool that solves that problem
+
+You must return a JSON object with exactly these keys:
 
 {
-  "title": "A compelling title derived from the main topic",
-  "summary": "A 2-3 sentence executive summary of the conversation",
-  "blog_post": "A well-structured blog post (800-1200 words) in markdown format with headers, written in an engaging style that captures the key insights from the conversation",
-  "key_takeaways": ["Array of 5-8 concise key takeaways/insights"],
-  "show_notes": "Formatted show notes with topics discussed, timestamps if available, and resources mentioned — in markdown",
-  "social_posts": {
-    "twitter": "A punchy tweet-length post (under 280 chars) with relevant hashtags",
-    "linkedin": "A professional LinkedIn post (2-3 paragraphs) that drives engagement",
-    "threads": "A Threads/Instagram-style post that's conversational and engaging"
-  },
-  "action_items": ["Array of specific, actionable next steps mentioned or implied in the conversation"],
-  "quotes": ["Array of 3-5 notable/quotable statements from the transcript"]
+  "problem": "One sentence describing the core problem identified in the transcript",
+  "product_name": "A short, catchy name for the tool",
+  "product_description": "One paragraph explaining what the tool does and who it's for",
+  "html": "A COMPLETE, self-contained HTML document (with embedded CSS and JavaScript) that is a fully functional digital tool solving the identified problem"
 }
+
+Rules for the HTML tool:
+- It MUST be a single, complete HTML file with <!DOCTYPE html>, embedded <style> and <script> tags
+- It MUST be interactive — not a static page. It should have inputs, buttons, calculations, visualizations, or other dynamic behavior
+- It should be polished: clean modern UI, responsive, good typography, pleasant color scheme
+- It should actually WORK — real logic, real calculations, real functionality
+- Use vanilla HTML/CSS/JS only (no external dependencies or CDN links)
+- The tool should be immediately usable with no setup required
+- Make it genuinely useful — something someone would bookmark and come back to
+
+Examples of what you might build:
+- Podcast about budgeting struggles → An interactive budget calculator/planner
+- Meeting about project delays → A project timeline estimator with risk assessment
+- Podcast about sleep problems → A sleep schedule optimizer tool
+- Meeting about hiring → An interview scorecard builder
+- Podcast about fitness → A workout plan generator
+- Meeting about customer churn → A churn risk calculator
+
+Think creatively. The tool should directly address the specific problem discussed, not be generic.
 
 IMPORTANT: Return ONLY valid JSON. No markdown code fences. No explanation outside the JSON.`;
 
@@ -44,12 +58,12 @@ export async function POST(request: NextRequest) {
 
     const message = await anthropic.messages.create({
       model: "claude-sonnet-4-20250514",
-      max_tokens: 8192,
+      max_tokens: 16000,
       system: SYSTEM_PROMPT,
       messages: [
         {
           role: "user",
-          content: `Here is the transcript to convert into content products:\n\n${transcript}`,
+          content: `Here is the transcript. Identify the core problem and build a digital tool that solves it:\n\n${transcript}`,
         },
       ],
     });
@@ -57,21 +71,31 @@ export async function POST(request: NextRequest) {
     const text =
       message.content[0].type === "text" ? message.content[0].text : "";
 
-    const products = JSON.parse(text);
+    const product = JSON.parse(text);
 
-    return NextResponse.json(products);
+    if (!product.html || !product.problem || !product.product_name) {
+      return NextResponse.json(
+        { error: "Generated product was incomplete. Please try again." },
+        { status: 500 }
+      );
+    }
+
+    return NextResponse.json(product);
   } catch (err) {
     console.error("Generation error:", err);
 
     if (err instanceof SyntaxError) {
       return NextResponse.json(
-        { error: "Failed to parse generated content. Please try again." },
+        { error: "Failed to parse generated product. Please try again." },
         { status: 500 }
       );
     }
 
     return NextResponse.json(
-      { error: "Failed to generate products. Check your API key and try again." },
+      {
+        error:
+          "Failed to generate product. Check your API key and try again.",
+      },
       { status: 500 }
     );
   }
