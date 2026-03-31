@@ -32,6 +32,7 @@ const PHASE_ORDER = [
   "choose",
   "kickoff",
   "build",
+  "reconcile",
   "review",
 ];
 
@@ -42,6 +43,7 @@ const PHASE_LABELS: Record<string, string> = {
   choose: "Choose",
   kickoff: "Kickoff",
   build: "Build",
+  reconcile: "Reconcile",
   review: "Review",
 };
 
@@ -158,7 +160,17 @@ export default function BuildPage() {
 
       case "file":
         if (event.data && typeof event.data === "object" && "path" in event.data) {
-          setFiles((prev) => [...prev, event.data as ProjectFile]);
+          const newFile = event.data as ProjectFile;
+          setFiles((prev) => {
+            // If reconcile phase re-emits a file, replace the old version
+            const existing = prev.findIndex((f) => f.path === newFile.path);
+            if (existing >= 0) {
+              const updated = [...prev];
+              updated[existing] = newFile;
+              return updated;
+            }
+            return [...prev, newFile];
+          });
         }
         break;
 

@@ -241,15 +241,27 @@ async function runChoose(
 }
 
 // ─── PHASE 5: KICKOFF ───────────────────────────────────────────────
+// Kickoff runs in two sub-steps:
+//   5a: Parallel planning agents (architecture, file plan, data models, etc.)
+//   5b: Sequential CONTRACT agent that takes ALL planning outputs and produces
+//       a single binding contract (every type, interface, function signature,
+//       import path, API route shape) that all build agents MUST follow.
+
+interface KickoffOutput {
+  planningResults: Record<string, unknown>[];
+  contract: string; // The full binding contract text
+}
+
 async function runKickoff(
   allAnalysis: Record<string, unknown>,
   decision: { chosen_approach: string; justification: string; tech_stack: string[]; key_features: string[] },
   emit: Emit
-) {
+): Promise<KickoffOutput> {
   emit({ type: "phase_start", phase: "kickoff" });
   const context = JSON.stringify({ analysis: allAnalysis, decision });
 
-  const agents = [
+  // ── 5a: parallel planning agents ──
+  const planningAgents = [
     {
       name: "Product Namer",
       prompt: `Give this product a great name. Short, memorable, relevant. Return JSON: {"product_name": "...", "tagline": "..."}`,
@@ -286,8 +298,8 @@ Return JSON: {"manual_tasks": [{"task": "what to do", "reason": "why it can't be
     },
   ];
 
-  const results = await runPool(
-    agents.map((a) => async () => {
+  const planningResults = await runPool(
+    planningAgents.map((a) => async () => {
       emit({ type: "agent_start", phase: "kickoff", agentName: a.name });
       const result = await runJsonAgent<Record<string, unknown>>(
         a.name,
@@ -301,41 +313,101 @@ Return JSON: {"manual_tasks": [{"task": "what to do", "reason": "why it can't be
     7
   );
 
+  // ── 5b: Contract Generator (sequential — needs all planning outputs) ──
+  emit({ type: "agent_start", phase: "kickoff", agentName: "Contract Generator" });
+
+  const contract = await runAgent(
+    "Contract Generator",
+    `You are a principal software engineer. Your job is to produce a BINDING CONTRACT that every file-building agent in the next phase MUST follow exactly.
+
+The contract ensures that files built by independent agents are perfectly compatible — no mismatched imports, no conflicting types, no inconsistent API shapes.`,
+    `FULL PROJECT PLAN:\n${JSON.stringify({ context: allAnalysis, decision, planning: planningResults })}
+
+Based on ALL planning outputs above, produce the BINDING CONTRACT. It must include:
+
+1. SHARED TYPES & INTERFACES
+   Write out every TypeScript interface/type used across more than one file. Include ALL fields with exact types. These are canonical — every agent must use them verbatim.
+
+2. FUNCTION SIGNATURES
+   For every exported function/method across the project, specify: file path, function name, parameters (name + type), return type. Every file that imports a function must use this exact signature.
+
+3. IMPORT MAP
+   For every file, list its exact imports: what it imports, from which path, using what import style (default vs named). Use the exact paths from the file plan.
+
+4. API CONTRACTS
+   For every API endpoint: exact route path, HTTP method, request body shape (with TypeScript type), response body shape (with TypeScript type), status codes.
+
+5. ENVIRONMENT VARIABLES
+   Every env var name, its type, whether required or optional, which files use it.
+
+6. FILE-TO-FILE DEPENDENCIES
+   A dependency graph: for each file, which other project files it depends on and what it uses from them.
+
+7. NAMING CONVENTIONS
+   Variable naming style (camelCase, snake_case), file naming style, component naming style, CSS class naming approach.
+
+8. STATE SHAPE
+   If using any state management (React state, stores, context, database), define the exact shape of all state objects.
+
+Write the contract as a clear, structured document. Use code blocks for types and signatures. This is the SINGLE SOURCE OF TRUTH — no agent may deviate from it.`,
+    16000
+  );
+
+  emit({ type: "agent_done", phase: "kickoff", agentName: "Contract Generator", data: { contract_length: contract.length } });
   emit({ type: "phase_done", phase: "kickoff" });
-  return results;
+
+  return { planningResults, contract };
 }
 
 // ─── PHASE 6: BUILD ─────────────────────────────────────────────────
+// Every build agent receives the binding contract and must conform to it.
 async function runBuild(
   allContext: Record<string, unknown>,
-  filePlan: { path: string; purpose: string }[],
+  filePlan: { path: string; purpose: string; dependencies?: string[] }[],
+  contract: string,
   emit: Emit
 ): Promise<ProjectFile[]> {
   emit({ type: "phase_start", phase: "build" });
-  const contextStr = JSON.stringify(allContext);
 
   const files: ProjectFile[] = [];
+  const fileListStr = filePlan.map((f) => `${f.path} — ${f.purpose}`).join("\n");
 
   const tasks = filePlan.map((file) => async () => {
+    const depsList = file.dependencies?.length
+      ? `\nThis file depends on: ${file.dependencies.join(", ")}`
+      : "";
+
     emit({ type: "agent_start", phase: "build", agentName: `Builder: ${file.path}` });
     const content = await runAgent(
       `Builder: ${file.path}`,
-      `You are an expert software engineer. You are building one file of a larger project.
+      `You are an expert software engineer building one file of a larger project.
 
-PROJECT CONTEXT:
-${contextStr}
+═══════════════════════════════════════════════════════════════
+BINDING CONTRACT — YOU MUST FOLLOW THIS EXACTLY
+═══════════════════════════════════════════════════════════════
+${contract}
+═══════════════════════════════════════════════════════════════
 
-YOUR TASK: Write the complete contents of the file at path "${file.path}".
-Purpose: ${file.purpose}
+The contract above is the SINGLE SOURCE OF TRUTH for this project.
+- Use the EXACT type definitions from the contract.
+- Use the EXACT import paths from the contract.
+- Use the EXACT function signatures from the contract.
+- Use the EXACT API route shapes from the contract.
+- Use the EXACT environment variable names from the contract.
+- Do NOT invent new types, rename fields, or change signatures.
+- If the contract specifies an import path, use that path verbatim.
 
 Rules:
 - Write ONLY the file contents. No explanation, no markdown fences, no commentary.
 - The code must be production-quality, complete, and working.
-- Import from other project files using the correct relative paths.
 - Follow best practices for the language/framework.
-- Include proper error handling and types.
+- Include proper error handling.
 - Make it actually functional — no placeholder TODOs or mock data (unless it's seed data).`,
-      `Write the complete contents of: ${file.path}\nPurpose: ${file.purpose}\n\nFull file list for reference:\n${filePlan.map((f) => `${f.path} — ${f.purpose}`).join("\n")}`,
+      `Write the complete contents of: ${file.path}
+Purpose: ${file.purpose}${depsList}
+
+Full file list for reference:
+${fileListStr}`,
       8192
     );
 
@@ -349,11 +421,156 @@ Rules:
     return projectFile;
   });
 
-  // Run with concurrency limit to avoid rate limits
   await runPool(tasks, 15);
 
   emit({ type: "phase_done", phase: "build" });
   return files;
+}
+
+// ─── PHASE 6.5: RECONCILE ───────────────────────────────────────────
+// After all files are built, reconciliation agents get ALL files and fix
+// cross-file issues: broken imports, type mismatches, API contract drift,
+// inconsistent naming, missing exports.
+async function runReconcile(
+  files: ProjectFile[],
+  contract: string,
+  emit: Emit
+): Promise<ProjectFile[]> {
+  emit({ type: "phase_start", phase: "reconcile" });
+  const allFilesStr = files.map((f) => `=== ${f.path} ===\n${f.content}`).join("\n\n");
+
+  // Step 1: Diagnosis agents run in parallel to find all issues
+  const diagnosisAgents = [
+    {
+      name: "Import Resolver",
+      prompt: `Check every import/require statement across all files. For each one, verify:
+1. The target file exists in the file list
+2. The imported symbol is actually exported from that file
+3. The import path is correct (relative paths, index files, etc.)
+
+Return JSON: {"broken_imports": [{"file": "...", "import_line": "...", "issue": "...", "fix": "the corrected import line"}], "missing_exports": [{"file": "...", "symbol": "...", "needed_by": "..."}]}`,
+    },
+    {
+      name: "Type Consistency Checker",
+      prompt: `Compare every type/interface usage across files against the binding contract. Find:
+1. Types that differ from the contract definition
+2. Function calls with wrong argument types
+3. Properties accessed that don't exist on the type
+4. Return types that don't match
+
+Return JSON: {"type_mismatches": [{"file": "...", "location": "...", "expected": "...", "actual": "...", "fix": "..."}]}`,
+    },
+    {
+      name: "API Contract Checker",
+      prompt: `Verify that frontend API calls match backend route handlers exactly:
+1. URL paths match
+2. HTTP methods match
+3. Request body shapes match
+4. Response body shapes match
+5. Status codes handled correctly
+
+Return JSON: {"api_mismatches": [{"frontend_file": "...", "backend_file": "...", "issue": "...", "fix": "..."}]}`,
+    },
+    {
+      name: "Naming Convention Checker",
+      prompt: `Check for inconsistent naming across files:
+1. Same concept named differently in different files
+2. Env var names used inconsistently
+3. Route paths with inconsistent patterns
+4. Component props that don't match their usage
+
+Return JSON: {"naming_issues": [{"files": ["..."], "issue": "...", "fix": "..."}]}`,
+    },
+  ];
+
+  const diagnoses = await runPool(
+    diagnosisAgents.map((a) => async () => {
+      emit({ type: "agent_start", phase: "reconcile", agentName: a.name });
+      const result = await runJsonAgent<Record<string, unknown>>(
+        a.name,
+        `You are a code integration specialist. You have ALL project files and the binding contract. Find cross-file issues.\n\nBINDING CONTRACT:\n${contract}`,
+        `ALL PROJECT FILES:\n${allFilesStr}\n\n${a.prompt}`,
+        4096
+      );
+      emit({ type: "agent_done", phase: "reconcile", agentName: a.name, data: result });
+      return result;
+    }),
+    4
+  );
+
+  // Step 2: Check if there are any issues to fix
+  const allIssues = JSON.stringify(diagnoses);
+  const hasIssues = allIssues.length > 100; // More than just empty arrays
+
+  if (!hasIssues) {
+    emit({ type: "phase_done", phase: "reconcile" });
+    return files;
+  }
+
+  // Step 3: Fix agents — one per file that has issues, gets ALL files for context
+  // First, figure out which files need fixes
+  emit({ type: "agent_start", phase: "reconcile", agentName: "Fix Planner" });
+  const fixPlan = await runJsonAgent<{ files_to_fix: string[] }>(
+    "Fix Planner",
+    "You are a code integration specialist. Return ONLY valid JSON.",
+    `DIAGNOSED ISSUES:\n${allIssues}\n\nWhich files need to be modified to fix these issues? Return JSON: {"files_to_fix": ["path/to/file1", "path/to/file2"]}
+
+Only list files that actually need changes. Do NOT list files that are fine.`
+  );
+  emit({ type: "agent_done", phase: "reconcile", agentName: "Fix Planner", data: fixPlan });
+
+  const filesToFix = fixPlan.files_to_fix || [];
+
+  // Step 4: Parallel fix agents
+  const fixTasks = filesToFix.map((filePath) => async () => {
+    const original = files.find((f) => f.path === filePath);
+    if (!original) return null;
+
+    emit({ type: "agent_start", phase: "reconcile", agentName: `Fixer: ${filePath}` });
+    const fixed = await runAgent(
+      `Fixer: ${filePath}`,
+      `You are a code integration specialist. You must fix a file to resolve cross-file issues.
+
+BINDING CONTRACT:
+${contract}
+
+DIAGNOSED ISSUES:
+${allIssues}
+
+ALL PROJECT FILES (for reference):
+${allFilesStr}`,
+      `Rewrite the file "${filePath}" to fix ALL diagnosed issues that affect it.
+
+CURRENT CONTENTS OF ${filePath}:
+${original.content}
+
+Rules:
+- Output ONLY the complete fixed file contents. No explanation, no markdown fences.
+- Fix ONLY the issues diagnosed. Do not rewrite unrelated code.
+- Ensure all imports resolve to actual exports in other files.
+- Ensure all types match the binding contract.
+- Ensure all API calls match the backend routes.
+- If no issues actually affect this file, output the original contents unchanged.`,
+      8192
+    );
+
+    const cleaned = fixed.replace(/^```\w*\s*\n?/, "").replace(/\n?```\s*$/, "");
+    const fixedFile = { path: filePath, content: cleaned };
+    emit({ type: "file", phase: "reconcile", agentName: `Fixer: ${filePath}`, data: fixedFile });
+    emit({ type: "agent_done", phase: "reconcile", agentName: `Fixer: ${filePath}` });
+    return fixedFile;
+  });
+
+  const fixedFiles = (await runPool(fixTasks, 10)).filter(Boolean) as ProjectFile[];
+
+  // Merge fixed files back
+  const fixedPaths = new Set(fixedFiles.map((f) => f.path));
+  const mergedFiles = files.map((f) =>
+    fixedPaths.has(f.path) ? fixedFiles.find((ff) => ff.path === f.path)! : f
+  );
+
+  emit({ type: "phase_done", phase: "reconcile" });
+  return mergedFiles;
 }
 
 // ─── PHASE 7: REVIEW ────────────────────────────────────────────────
@@ -453,7 +670,7 @@ export async function runPipeline(transcript: string, emit: Emit) {
     emit
   );
 
-  // Phase 5: Kickoff
+  // Phase 5: Kickoff (planning + binding contract)
   const allAnalysis = {
     clarify: clarifyResults,
     landscape: landscapeResults,
@@ -461,20 +678,22 @@ export async function runPipeline(transcript: string, emit: Emit) {
     evaluations,
     decision,
   };
-  const kickoffResults = await runKickoff(allAnalysis, decision, emit);
+  const { planningResults, contract } = await runKickoff(allAnalysis, decision, emit);
 
   // Extract file plan from kickoff results
-  const filePlanResult = kickoffResults.find(
+  const filePlanResult = planningResults.find(
     (r) => r && typeof r === "object" && "files" in r
-  ) as { files: { path: string; purpose: string }[] } | undefined;
+  ) as { files: { path: string; purpose: string; dependencies?: string[] }[] } | undefined;
 
   const filePlan = filePlanResult?.files ?? [];
 
-  // Phase 6: Build
-  const fullContext = { ...allAnalysis, kickoff: kickoffResults };
-  const files = await runBuild(fullContext, filePlan, emit);
+  // Phase 6: Build (contract-driven)
+  const fullContext = { ...allAnalysis, kickoff: planningResults };
+  let files = await runBuild(fullContext, filePlan, contract, emit);
 
-  // Add README from review phase
+  // Phase 6.5: Reconcile (fix cross-file issues)
+  files = await runReconcile(files, contract, emit);
+
   // Phase 7: Review
   const reviewResults = await runReview(fullContext, files, emit);
 
@@ -493,5 +712,9 @@ export async function runPipeline(transcript: string, emit: Emit) {
       : [];
 
   emit({ type: "manual_tasks", data: manualTasks });
-  emit({ type: "complete", data: { fileCount: files.length, agentCount: 8 + 10 + 10 + 5 + 7 + filePlan.length + 8 } });
+
+  // Count: 8 clarify + 10 landscape + 10 ideate + 5 choose + 8 kickoff (7 planning + 1 contract)
+  //        + filePlan.length build + ~5-10 reconcile + 8 review
+  const totalAgents = 8 + 10 + 10 + 5 + 8 + filePlan.length + 8;
+  emit({ type: "complete", data: { fileCount: files.length, agentCount: totalAgents } });
 }

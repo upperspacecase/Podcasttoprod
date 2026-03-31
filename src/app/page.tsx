@@ -70,7 +70,7 @@ export default function Home() {
       {/* CLICK Framework explanation */}
       <div className="mt-16">
         <p className="text-xs text-[var(--muted)] uppercase tracking-widest mb-6 text-center">
-          The CLICK Framework — 7 phases, ~100 agents
+          The CLICK Framework — 8 phases, ~100 agents
         </p>
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
           {[
@@ -101,7 +101,7 @@ export default function Home() {
             {
               letter: "K",
               name: "Kickoff",
-              desc: "7 agents plan architecture",
+              desc: "8 agents plan + binding contract",
               color: "#ec4899",
             },
             {
@@ -112,14 +112,14 @@ export default function Home() {
             },
             {
               letter: "R",
-              name: "Review",
-              desc: "8 agents audit & document",
+              name: "Reconcile",
+              desc: "Fix cross-file references",
               color: "#f59e0b",
             },
             {
-              letter: "T",
-              name: "Tasks",
-              desc: "Manual setup list for you",
+              letter: "R",
+              name: "Review",
+              desc: "8 agents audit & document",
               color: "#10b981",
             },
           ].map((phase) => (
