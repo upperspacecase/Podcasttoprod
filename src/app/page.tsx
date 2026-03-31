@@ -16,26 +16,9 @@ export default function Home() {
     setLoading(true);
     setError("");
 
-    try {
-      const res = await fetch("/api/generate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ transcript: transcript.trim() }),
-      });
-
-      if (!res.ok) {
-        const data = await res.json();
-        throw new Error(data.error || "Generation failed");
-      }
-
-      const data = await res.json();
-      sessionStorage.setItem("generated", JSON.stringify(data));
-      router.push("/results");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Something went wrong");
-    } finally {
-      setLoading(false);
-    }
+    // Store transcript and navigate to pipeline page
+    sessionStorage.setItem("transcript", transcript.trim());
+    router.push("/build");
   }
 
   return (
@@ -46,9 +29,10 @@ export default function Home() {
           <span className="gradient-text">Get a product.</span>
         </h1>
         <p className="text-[var(--muted)] text-lg max-w-2xl mx-auto">
-          Drop in any podcast or meeting transcript. AI identifies the core
-          problem being discussed and builds a working digital tool that solves
-          it — instantly.
+          Drop in any podcast or meeting transcript. 100 AI agents analyze the
+          problem using the CLICK framework, scope approaches, pick the best
+          one, and build a fully-fledged product — complete with everything you
+          need to ship it.
         </p>
       </div>
 
@@ -79,63 +63,80 @@ export default function Home() {
           disabled={loading || !transcript.trim()}
           className="w-full py-4 rounded-xl font-semibold text-white bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors text-lg cursor-pointer"
         >
-          {loading ? (
-            <span className="flex items-center justify-center gap-3">
-              <svg
-                className="animate-spin h-5 w-5"
-                viewBox="0 0 24 24"
-                fill="none"
-              >
-                <circle
-                  className="opacity-25"
-                  cx="12"
-                  cy="12"
-                  r="10"
-                  stroke="currentColor"
-                  strokeWidth="4"
-                />
-                <path
-                  className="opacity-75"
-                  fill="currentColor"
-                  d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"
-                />
-              </svg>
-              Analyzing transcript and building your product...
-            </span>
-          ) : (
-            "Build Product"
-          )}
+          {loading ? "Preparing..." : "Build Product"}
         </button>
       </form>
 
-      <div className="mt-16 text-center">
-        <p className="text-xs text-[var(--muted)] uppercase tracking-widest mb-6">
-          How it works
+      {/* CLICK Framework explanation */}
+      <div className="mt-16">
+        <p className="text-xs text-[var(--muted)] uppercase tracking-widest mb-6 text-center">
+          The CLICK Framework — 7 phases, ~100 agents
         </p>
-        <div className="grid grid-cols-3 gap-6">
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
           {[
             {
-              step: "1",
-              title: "Paste",
-              desc: "Drop in any transcript",
+              letter: "C",
+              name: "Clarify",
+              desc: "8 agents decompose the problem",
+              color: "#7c3aed",
             },
             {
-              step: "2",
-              title: "Analyze",
-              desc: "AI finds the core problem",
+              letter: "L",
+              name: "Landscape",
+              desc: "10 agents map the market",
+              color: "#8b5cf6",
             },
             {
-              step: "3",
-              title: "Build",
-              desc: "Get a working tool instantly",
+              letter: "I",
+              name: "Ideate",
+              desc: "10 architects propose solutions",
+              color: "#a78bfa",
             },
-          ].map((item) => (
-            <div key={item.step} className="space-y-2">
-              <div className="w-8 h-8 rounded-full bg-[var(--accent)] text-white text-sm font-bold flex items-center justify-center mx-auto">
-                {item.step}
+            {
+              letter: "C",
+              name: "Choose",
+              desc: "5 judges pick the best",
+              color: "#c4b5fd",
+            },
+            {
+              letter: "K",
+              name: "Kickoff",
+              desc: "7 agents plan architecture",
+              color: "#ec4899",
+            },
+            {
+              letter: "B",
+              name: "Build",
+              desc: "50+ agents write every file",
+              color: "#f43f5e",
+            },
+            {
+              letter: "R",
+              name: "Review",
+              desc: "8 agents audit & document",
+              color: "#f59e0b",
+            },
+            {
+              letter: "T",
+              name: "Tasks",
+              desc: "Manual setup list for you",
+              color: "#10b981",
+            },
+          ].map((phase) => (
+            <div
+              key={phase.name}
+              className="bg-[var(--card)] border border-[var(--card-border)] rounded-xl p-4"
+            >
+              <div
+                className="w-8 h-8 rounded-lg flex items-center justify-center text-sm font-bold text-white mb-2"
+                style={{ backgroundColor: phase.color }}
+              >
+                {phase.letter}
               </div>
-              <div className="font-semibold">{item.title}</div>
-              <div className="text-sm text-[var(--muted)]">{item.desc}</div>
+              <div className="font-semibold text-sm">{phase.name}</div>
+              <div className="text-xs text-[var(--muted)] mt-1">
+                {phase.desc}
+              </div>
             </div>
           ))}
         </div>
