@@ -3,6 +3,28 @@ import type { ClickAnalysis, PipelineEvent, ProjectFile } from "./types";
 
 type Emit = (event: PipelineEvent) => void;
 
+// Wraps an agent task so failures emit agent_error instead of silently crashing the pool
+function safeAgent<T>(
+  phase: string,
+  name: string,
+  emit: Emit,
+  fn: () => Promise<T>
+): () => Promise<T> {
+  return async () => {
+    emit({ type: "agent_start", phase, agentName: name });
+    try {
+      const result = await fn();
+      emit({ type: "agent_done", phase, agentName: name, data: result as unknown });
+      return result;
+    } catch (err) {
+      const message = err instanceof Error ? err.message : "Agent failed";
+      emit({ type: "agent_error", phase, agentName: name, data: { error: message } });
+      // Re-throw so the pipeline can decide whether to continue or abort
+      throw err;
+    }
+  };
+}
+
 // ─── PHASE 1: CLARIFY ───────────────────────────────────────────────
 async function runClarify(transcript: string, emit: Emit) {
   emit({ type: "phase_start", phase: "clarify" });
@@ -43,16 +65,15 @@ async function runClarify(transcript: string, emit: Emit) {
   ];
 
   const results = await runPool(
-    agents.map((a) => async () => {
-      emit({ type: "agent_start", phase: "clarify", agentName: a.name });
-      const result = await runJsonAgent<Record<string, unknown>>(
-        a.name,
-        "You are a product analyst. Analyze the transcript and return ONLY valid JSON. No explanation.",
-        `${a.prompt}\n\nTRANSCRIPT:\n${transcript}`
-      );
-      emit({ type: "agent_done", phase: "clarify", agentName: a.name, data: result });
-      return result;
-    }),
+    agents.map((a) =>
+      safeAgent("clarify", a.name, emit, () =>
+        runJsonAgent<Record<string, unknown>>(
+          a.name,
+          "You are a product analyst. Analyze the transcript and return ONLY valid JSON. No explanation.",
+          `${a.prompt}\n\nTRANSCRIPT:\n${transcript}`
+        )
+      )
+    ),
     8
   );
 
@@ -109,16 +130,15 @@ async function runLandscape(transcript: string, clarifyResults: Record<string, u
   ];
 
   const results = await runPool(
-    agents.map((a) => async () => {
-      emit({ type: "agent_start", phase: "landscape", agentName: a.name });
-      const result = await runJsonAgent<Record<string, unknown>>(
-        a.name,
-        "You are a market and technology analyst. Use the problem analysis as context. Return ONLY valid JSON.",
-        `PROBLEM ANALYSIS:\n${context}\n\n${a.prompt}\n\nORIGINAL TRANSCRIPT:\n${transcript}`
-      );
-      emit({ type: "agent_done", phase: "landscape", agentName: a.name, data: result });
-      return result;
-    }),
+    agents.map((a) =>
+      safeAgent("landscape", a.name, emit, () =>
+        runJsonAgent<Record<string, unknown>>(
+          a.name,
+          "You are a market and technology analyst. Use the problem analysis as context. Return ONLY valid JSON.",
+          `PROBLEM ANALYSIS:\n${context}\n\n${a.prompt}\n\nORIGINAL TRANSCRIPT:\n${transcript}`
+        )
+      )
+    ),
     10
   );
 
@@ -156,17 +176,16 @@ Return JSON: {"approach": {"name": "...", "description": "... (2-3 paragraphs)",
   }));
 
   const results = await runPool(
-    agents.map((a) => async () => {
-      emit({ type: "agent_start", phase: "ideate", agentName: a.name });
-      const result = await runJsonAgent<Record<string, unknown>>(
-        a.name,
-        "You are a creative product architect. Propose a unique solution approach. Return ONLY valid JSON.",
-        `ANALYSIS:\n${context}\n\n${a.prompt}`,
-        4096
-      );
-      emit({ type: "agent_done", phase: "ideate", agentName: a.name, data: result });
-      return result;
-    }),
+    agents.map((a) =>
+      safeAgent("ideate", a.name, emit, () =>
+        runJsonAgent<Record<string, unknown>>(
+          a.name,
+          "You are a creative product architect. Propose a unique solution approach. Return ONLY valid JSON.",
+          `ANALYSIS:\n${context}\n\n${a.prompt}`,
+          4096
+        )
+      )
+    ),
     10
   );
 
@@ -209,32 +228,31 @@ async function runChoose(
   ];
 
   const evaluations = await runPool(
-    evaluationAgents.map((a) => async () => {
-      emit({ type: "agent_start", phase: "choose", agentName: a.name });
-      const result = await runJsonAgent<Record<string, unknown>>(
-        a.name,
-        "You are a critical product evaluator. Be rigorous and objective. Return ONLY valid JSON.",
-        `ALL APPROACHES AND ANALYSIS:\n${context}\n\n${a.prompt}`
-      );
-      emit({ type: "agent_done", phase: "choose", agentName: a.name, data: result });
-      return result;
-    }),
+    evaluationAgents.map((a) =>
+      safeAgent("choose", a.name, emit, () =>
+        runJsonAgent<Record<string, unknown>>(
+          a.name,
+          "You are a critical product evaluator. Be rigorous and objective. Return ONLY valid JSON.",
+          `ALL APPROACHES AND ANALYSIS:\n${context}\n\n${a.prompt}`
+        )
+      )
+    ),
     4
   );
 
   // Final decision agent
-  emit({ type: "agent_start", phase: "choose", agentName: "Final Decision Maker" });
-  const decision = await runJsonAgent<{
-    chosen_approach: string;
-    justification: string;
-    tech_stack: string[];
-    key_features: string[];
-  }>(
-    "Final Decision Maker",
-    "You are the final decision maker. Based on all evaluations, pick the BEST approach. Return ONLY valid JSON.",
-    `EVALUATIONS:\n${JSON.stringify(evaluations)}\n\nALL APPROACHES:\n${context}\n\nPick the single best approach. Return JSON: {"chosen_approach": "name of approach", "justification": "why this one wins (2-3 sentences)", "tech_stack": ["..."], "key_features": ["top 5 features"]}`
-  );
-  emit({ type: "agent_done", phase: "choose", agentName: "Final Decision Maker", data: decision });
+  const decision = await safeAgent("choose", "Final Decision Maker", emit, () =>
+    runJsonAgent<{
+      chosen_approach: string;
+      justification: string;
+      tech_stack: string[];
+      key_features: string[];
+    }>(
+      "Final Decision Maker",
+      "You are the final decision maker. Based on all evaluations, pick the BEST approach. Return ONLY valid JSON.",
+      `EVALUATIONS:\n${JSON.stringify(evaluations)}\n\nALL APPROACHES:\n${context}\n\nPick the single best approach. Return JSON: {"chosen_approach": "name of approach", "justification": "why this one wins (2-3 sentences)", "tech_stack": ["..."], "key_features": ["top 5 features"]}`
+    )
+  )();
 
   emit({ type: "phase_done", phase: "choose" });
   return { evaluations, decision };
@@ -299,29 +317,27 @@ Return JSON: {"manual_tasks": [{"task": "what to do", "reason": "why it can't be
   ];
 
   const planningResults = await runPool(
-    planningAgents.map((a) => async () => {
-      emit({ type: "agent_start", phase: "kickoff", agentName: a.name });
-      const result = await runJsonAgent<Record<string, unknown>>(
-        a.name,
-        "You are a senior software architect. Plan meticulously. Return ONLY valid JSON.",
-        `FULL CONTEXT:\n${context}\n\n${a.prompt}`,
-        8192
-      );
-      emit({ type: "agent_done", phase: "kickoff", agentName: a.name, data: result });
-      return result;
-    }),
+    planningAgents.map((a) =>
+      safeAgent("kickoff", a.name, emit, () =>
+        runJsonAgent<Record<string, unknown>>(
+          a.name,
+          "You are a senior software architect. Plan meticulously. Return ONLY valid JSON.",
+          `FULL CONTEXT:\n${context}\n\n${a.prompt}`,
+          8192
+        )
+      )
+    ),
     7
   );
 
   // ── 5b: Contract Generator (sequential — needs all planning outputs) ──
-  emit({ type: "agent_start", phase: "kickoff", agentName: "Contract Generator" });
-
-  const contract = await runAgent(
-    "Contract Generator",
-    `You are a principal software engineer. Your job is to produce a BINDING CONTRACT that every file-building agent in the next phase MUST follow exactly.
+  const contract = await safeAgent("kickoff", "Contract Generator", emit, () =>
+    runAgent(
+      "Contract Generator",
+      `You are a principal software engineer. Your job is to produce a BINDING CONTRACT that every file-building agent in the next phase MUST follow exactly.
 
 The contract ensures that files built by independent agents are perfectly compatible — no mismatched imports, no conflicting types, no inconsistent API shapes.`,
-    `FULL PROJECT PLAN:\n${JSON.stringify({ context: allAnalysis, decision, planning: planningResults })}
+      `FULL PROJECT PLAN:\n${JSON.stringify({ context: allAnalysis, decision, planning: planningResults })}
 
 Based on ALL planning outputs above, produce the BINDING CONTRACT. It must include:
 
@@ -350,10 +366,9 @@ Based on ALL planning outputs above, produce the BINDING CONTRACT. It must inclu
    If using any state management (React state, stores, context, database), define the exact shape of all state objects.
 
 Write the contract as a clear, structured document. Use code blocks for types and signatures. This is the SINGLE SOURCE OF TRUTH — no agent may deviate from it.`,
-    16000
-  );
-
-  emit({ type: "agent_done", phase: "kickoff", agentName: "Contract Generator", data: { contract_length: contract.length } });
+      16000
+    )
+  )();
   emit({ type: "phase_done", phase: "kickoff" });
 
   return { planningResults, contract };
@@ -372,15 +387,15 @@ async function runBuild(
   const files: ProjectFile[] = [];
   const fileListStr = filePlan.map((f) => `${f.path} — ${f.purpose}`).join("\n");
 
-  const tasks = filePlan.map((file) => async () => {
+  const tasks = filePlan.map((file) => {
     const depsList = file.dependencies?.length
       ? `\nThis file depends on: ${file.dependencies.join(", ")}`
       : "";
 
-    emit({ type: "agent_start", phase: "build", agentName: `Builder: ${file.path}` });
-    const content = await runAgent(
-      `Builder: ${file.path}`,
-      `You are an expert software engineer building one file of a larger project.
+    return safeAgent("build", `Builder: ${file.path}`, emit, async () => {
+      const content = await runAgent(
+        `Builder: ${file.path}`,
+        `You are an expert software engineer building one file of a larger project.
 
 ═══════════════════════════════════════════════════════════════
 BINDING CONTRACT — YOU MUST FOLLOW THIS EXACTLY
@@ -403,22 +418,22 @@ Rules:
 - Follow best practices for the language/framework.
 - Include proper error handling.
 - Make it actually functional — no placeholder TODOs or mock data (unless it's seed data).`,
-      `Write the complete contents of: ${file.path}
+        `Write the complete contents of: ${file.path}
 Purpose: ${file.purpose}${depsList}
 
 Full file list for reference:
 ${fileListStr}`,
-      8192
-    );
+        8192
+      );
 
-    // Strip markdown code fences if the model wrapped the output
-    const cleaned = content.replace(/^```\w*\s*\n?/, "").replace(/\n?```\s*$/, "");
+      // Strip markdown code fences if the model wrapped the output
+      const cleaned = content.replace(/^```\w*\s*\n?/, "").replace(/\n?```\s*$/, "");
 
-    const projectFile = { path: file.path, content: cleaned };
-    emit({ type: "file", phase: "build", agentName: `Builder: ${file.path}`, data: projectFile });
-    emit({ type: "agent_done", phase: "build", agentName: `Builder: ${file.path}` });
-    files.push(projectFile);
-    return projectFile;
+      const projectFile = { path: file.path, content: cleaned };
+      emit({ type: "file", phase: "build", agentName: `Builder: ${file.path}`, data: projectFile });
+      files.push(projectFile);
+      return projectFile;
+    });
   });
 
   await runPool(tasks, 15);
@@ -484,17 +499,16 @@ Return JSON: {"naming_issues": [{"files": ["..."], "issue": "...", "fix": "..."}
   ];
 
   const diagnoses = await runPool(
-    diagnosisAgents.map((a) => async () => {
-      emit({ type: "agent_start", phase: "reconcile", agentName: a.name });
-      const result = await runJsonAgent<Record<string, unknown>>(
-        a.name,
-        `You are a code integration specialist. You have ALL project files and the binding contract. Find cross-file issues.\n\nBINDING CONTRACT:\n${contract}`,
-        `ALL PROJECT FILES:\n${allFilesStr}\n\n${a.prompt}`,
-        4096
-      );
-      emit({ type: "agent_done", phase: "reconcile", agentName: a.name, data: result });
-      return result;
-    }),
+    diagnosisAgents.map((a) =>
+      safeAgent("reconcile", a.name, emit, () =>
+        runJsonAgent<Record<string, unknown>>(
+          a.name,
+          `You are a code integration specialist. You have ALL project files and the binding contract. Find cross-file issues.\n\nBINDING CONTRACT:\n${contract}`,
+          `ALL PROJECT FILES:\n${allFilesStr}\n\n${a.prompt}`,
+          4096
+        )
+      )
+    ),
     4
   );
 
@@ -509,27 +523,27 @@ Return JSON: {"naming_issues": [{"files": ["..."], "issue": "...", "fix": "..."}
 
   // Step 3: Fix agents — one per file that has issues, gets ALL files for context
   // First, figure out which files need fixes
-  emit({ type: "agent_start", phase: "reconcile", agentName: "Fix Planner" });
-  const fixPlan = await runJsonAgent<{ files_to_fix: string[] }>(
-    "Fix Planner",
-    "You are a code integration specialist. Return ONLY valid JSON.",
-    `DIAGNOSED ISSUES:\n${allIssues}\n\nWhich files need to be modified to fix these issues? Return JSON: {"files_to_fix": ["path/to/file1", "path/to/file2"]}
+  const fixPlan = await safeAgent("reconcile", "Fix Planner", emit, () =>
+    runJsonAgent<{ files_to_fix: string[] }>(
+      "Fix Planner",
+      "You are a code integration specialist. Return ONLY valid JSON.",
+      `DIAGNOSED ISSUES:\n${allIssues}\n\nWhich files need to be modified to fix these issues? Return JSON: {"files_to_fix": ["path/to/file1", "path/to/file2"]}
 
 Only list files that actually need changes. Do NOT list files that are fine.`
-  );
-  emit({ type: "agent_done", phase: "reconcile", agentName: "Fix Planner", data: fixPlan });
+    )
+  )();
 
-  const filesToFix = fixPlan.files_to_fix || [];
+  const filesToFix = fixPlan?.files_to_fix || [];
 
   // Step 4: Parallel fix agents
-  const fixTasks = filesToFix.map((filePath) => async () => {
+  const fixTasks = filesToFix.map((filePath) => {
     const original = files.find((f) => f.path === filePath);
-    if (!original) return null;
+    if (!original) return async () => null;
 
-    emit({ type: "agent_start", phase: "reconcile", agentName: `Fixer: ${filePath}` });
-    const fixed = await runAgent(
-      `Fixer: ${filePath}`,
-      `You are a code integration specialist. You must fix a file to resolve cross-file issues.
+    return safeAgent("reconcile", `Fixer: ${filePath}`, emit, async () => {
+      const fixed = await runAgent(
+        `Fixer: ${filePath}`,
+        `You are a code integration specialist. You must fix a file to resolve cross-file issues.
 
 BINDING CONTRACT:
 ${contract}
@@ -539,7 +553,7 @@ ${allIssues}
 
 ALL PROJECT FILES (for reference):
 ${allFilesStr}`,
-      `Rewrite the file "${filePath}" to fix ALL diagnosed issues that affect it.
+        `Rewrite the file "${filePath}" to fix ALL diagnosed issues that affect it.
 
 CURRENT CONTENTS OF ${filePath}:
 ${original.content}
@@ -551,14 +565,14 @@ Rules:
 - Ensure all types match the binding contract.
 - Ensure all API calls match the backend routes.
 - If no issues actually affect this file, output the original contents unchanged.`,
-      8192
-    );
+        8192
+      );
 
-    const cleaned = fixed.replace(/^```\w*\s*\n?/, "").replace(/\n?```\s*$/, "");
-    const fixedFile = { path: filePath, content: cleaned };
-    emit({ type: "file", phase: "reconcile", agentName: `Fixer: ${filePath}`, data: fixedFile });
-    emit({ type: "agent_done", phase: "reconcile", agentName: `Fixer: ${filePath}` });
-    return fixedFile;
+      const cleaned = fixed.replace(/^```\w*\s*\n?/, "").replace(/\n?```\s*$/, "");
+      const fixedFile = { path: filePath, content: cleaned };
+      emit({ type: "file", phase: "reconcile", agentName: `Fixer: ${filePath}`, data: fixedFile });
+      return fixedFile;
+    });
   });
 
   const fixedFiles = (await runPool(fixTasks, 10)).filter(Boolean) as ProjectFile[];
@@ -620,28 +634,28 @@ Return JSON: {"manual_tasks": [{"task": "...", "reason": "...", "priority": "cri
   ];
 
   const results = await runPool(
-    agents.map((a) => async () => {
-      emit({ type: "agent_start", phase: "review", agentName: a.name });
-      const isReadme = a.name === "README Generator";
-      let result: unknown;
-      if (isReadme) {
-        result = await runAgent(
-          a.name,
-          "You are a technical writer.",
-          `PROJECT CONTEXT:\n${JSON.stringify(allContext)}\n\nALL FILES:\n${filesStr}\n\n${a.prompt}`,
-          4096
-        );
-      } else {
-        result = await runJsonAgent<Record<string, unknown>>(
-          a.name,
-          "You are a senior code reviewer. Be thorough and constructive. Return ONLY valid JSON.",
-          `PROJECT CONTEXT:\n${JSON.stringify(allContext)}\n\nALL FILES:\n${filesStr}\n\n${a.prompt}`,
-          4096
-        );
-      }
-      emit({ type: "agent_done", phase: "review", agentName: a.name, data: result });
-      return { name: a.name, result };
-    }),
+    agents.map((a) =>
+      safeAgent("review", a.name, emit, async () => {
+        const isReadme = a.name === "README Generator";
+        let result: unknown;
+        if (isReadme) {
+          result = await runAgent(
+            a.name,
+            "You are a technical writer.",
+            `PROJECT CONTEXT:\n${JSON.stringify(allContext)}\n\nALL FILES:\n${filesStr}\n\n${a.prompt}`,
+            4096
+          );
+        } else {
+          result = await runJsonAgent<Record<string, unknown>>(
+            a.name,
+            "You are a senior code reviewer. Be thorough and constructive. Return ONLY valid JSON.",
+            `PROJECT CONTEXT:\n${JSON.stringify(allContext)}\n\nALL FILES:\n${filesStr}\n\n${a.prompt}`,
+            4096
+          );
+        }
+        return { name: a.name, result };
+      })
+    ),
     8
   );
 

@@ -149,13 +149,24 @@ export default function BuildPage() {
         break;
 
       case "agent_error":
-        setAgents((prev) =>
-          prev.map((a) =>
-            a.name === event.agentName && a.phase === event.phase
-              ? { ...a, status: "error" }
-              : a
-          )
-        );
+        if (event.agentName === "Pipeline") {
+          // Fatal pipeline-level error — mark ALL running agents as errored and show the error
+          setAgents((prev) =>
+            prev.map((a) =>
+              a.status === "running" ? { ...a, status: "error" } : a
+            )
+          );
+          const errData = event.data as { error?: string } | undefined;
+          setError(errData?.error || "Pipeline failed");
+        } else {
+          setAgents((prev) =>
+            prev.map((a) =>
+              a.name === event.agentName && a.phase === event.phase
+                ? { ...a, status: "error" }
+                : a
+            )
+          );
+        }
         break;
 
       case "file":

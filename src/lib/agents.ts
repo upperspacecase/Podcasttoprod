@@ -1,6 +1,18 @@
 import Anthropic from "@anthropic-ai/sdk";
 
-const anthropic = new Anthropic();
+let anthropic: Anthropic | null = null;
+
+function getClient(): Anthropic {
+  if (!process.env.ANTHROPIC_API_KEY) {
+    throw new Error(
+      "ANTHROPIC_API_KEY is not set. Add it to .env.local and restart the dev server."
+    );
+  }
+  if (!anthropic) {
+    anthropic = new Anthropic();
+  }
+  return anthropic;
+}
 
 let agentCounter = 0;
 
@@ -18,7 +30,8 @@ export async function runAgent(
   userPrompt: string,
   maxTokens = 4096
 ): Promise<string> {
-  const message = await anthropic.messages.create({
+  const client = getClient();
+  const message = await client.messages.create({
     model: "claude-sonnet-4-6-20250514",
     max_tokens: maxTokens,
     system: systemPrompt,
