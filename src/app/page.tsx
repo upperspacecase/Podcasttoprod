@@ -1,13 +1,50 @@
 "use client";
 
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import { useRouter } from "next/navigation";
 
 export default function Home() {
+  const [authenticated, setAuthenticated] = useState(false);
+  const [password, setPassword] = useState("");
+  const [authError, setAuthError] = useState("");
+  const [authLoading, setAuthLoading] = useState(false);
   const [transcript, setTranscript] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const router = useRouter();
+
+  useEffect(() => {
+    if (sessionStorage.getItem("authenticated") === "true") {
+      setAuthenticated(true);
+    }
+  }, []);
+
+  async function handleAuth(e: React.FormEvent) {
+    e.preventDefault();
+    setAuthLoading(true);
+    setAuthError("");
+
+    try {
+      const res = await fetch("/api/auth", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ password }),
+      });
+
+      if (!res.ok) {
+        setAuthError("Invalid password");
+        setAuthLoading(false);
+        return;
+      }
+
+      sessionStorage.setItem("authenticated", "true");
+      setAuthenticated(true);
+    } catch {
+      setAuthError("Something went wrong");
+    } finally {
+      setAuthLoading(false);
+    }
+  }
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -19,6 +56,41 @@ export default function Home() {
     // Store transcript and navigate to pipeline page
     sessionStorage.setItem("transcript", transcript.trim());
     router.push("/build");
+  }
+
+  if (!authenticated) {
+    return (
+      <div className="max-w-md mx-auto px-6 py-32">
+        <div className="text-center mb-8">
+          <h1 className="text-3xl font-bold mb-2">
+            <span className="gradient-text">Podcast to Product</span>
+          </h1>
+          <p className="text-[var(--muted)] text-sm">Enter the password to continue</p>
+        </div>
+        <form onSubmit={handleAuth} className="space-y-4">
+          <input
+            type="password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            placeholder="Password"
+            className="w-full rounded-xl bg-[var(--card)] border border-[var(--card-border)] p-4 text-[var(--fg)] placeholder:text-[var(--muted)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)] text-sm"
+            autoFocus
+          />
+          {authError && (
+            <div className="bg-red-500/10 border border-red-500/30 rounded-lg p-3 text-red-400 text-sm">
+              {authError}
+            </div>
+          )}
+          <button
+            type="submit"
+            disabled={authLoading || !password}
+            className="w-full py-3 rounded-xl font-semibold text-white bg-[var(--accent)] hover:bg-[var(--accent-hover)] disabled:opacity-40 disabled:cursor-not-allowed transition-colors cursor-pointer"
+          >
+            {authLoading ? "Checking..." : "Enter"}
+          </button>
+        </form>
+      </div>
+    );
   }
 
   return (
